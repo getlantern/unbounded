@@ -332,7 +332,7 @@ function browsers_unbounded_enqueue_script() {
         'browsers-unbounded-widget',
         browsers_unbounded_script_url(),
         array(),
-        null,
+        null, // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion
         browsers_unbounded_get_options()['location'] === 'footer'
     );
 }
@@ -358,16 +358,14 @@ function browsers_unbounded_add_element() {
     // The tag name is the widget's public API -- the bundle only looks for
     // "browsers-unbounded" (or the legacy "lantern-network") -- so it stays put
     // even though the product is now called Lantern Action Mode.
-    // Omitted when unset, so sites that never touch the setting print exactly
-    // the markup they did before it existed.
-    $support_country = $options['support_country'] === ''
-        ? ''
-        : sprintf(" data-support-country='%s'", esc_attr($options['support_country']));
-
+    // data-support-country is omitted when unset, so sites that never touch the
+    // setting print exactly the markup they did before it existed. Escaped at
+    // the point of output rather than into a variable first, which is the only
+    // form the directory's Plugin Check scan accepts.
     printf(
         "<browsers-unbounded data-layout='%s' data-theme='%s'%s style='width: 100%%;'></browsers-unbounded>",
         esc_attr($options['layout']),
         esc_attr($options['theme']),
-        $support_country
+        $options['support_country'] === '' ? '' : " data-support-country='" . esc_attr($options['support_country']) . "'"
     );
 }
