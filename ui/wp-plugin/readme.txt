@@ -2,7 +2,7 @@
 Contributors: getlantern
 Tags: censorship, privacy, proxy, volunteer, webrtc
 Requires at least: 5.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
 Stable tag: 1.4.0
 License: GPL-3.0-or-later
@@ -158,6 +158,7 @@ break every existing embed, so it stayed.
 = 1.4.0 =
 * Added a "Country to support" setting that preselects which censored country the widget prefers to help. It takes effect once Lantern switches the feature on.
 * The widget now asks Lantern's feature-flag service which optional features are on when it renders; see External services.
+* Tested with WordPress 7.2.
 
 = 1.3.0 =
 * Renamed from Unbounded to Lantern Action Mode. Settings, saved options and the widget element are unchanged.
