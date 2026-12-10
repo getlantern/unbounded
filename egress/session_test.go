@@ -85,11 +85,13 @@ func TestCreateOrMigrate_KeepsSessionAcrossMigration(t *testing.T) {
 	// Deferred calls run before every t.Cleanup, regardless of registration order.
 	defer closeAllRecords(cm)
 
-	_, _, sessionA, err := cm.createOrMigrate(csid, dialedPconn{PacketConn: pconnA, dst: consumer.LocalAddr()})
+	setsA := &atomic.Pointer[proxyIOSets]{}
+	_, _, sessionA, err := cm.createOrMigrate(csid, dialedPconn{PacketConn: pconnA, dst: consumer.LocalAddr()}, "DE", setsA)
 	if err != nil {
 		t.Fatalf("createOrMigrate path A: %v", err)
 	}
-	_, _, sessionB, err := cm.createOrMigrate(csid, dialedPconn{PacketConn: pconnB, dst: consumer.LocalAddr()})
+	setsB := &atomic.Pointer[proxyIOSets]{}
+	_, _, sessionB, err := cm.createOrMigrate(csid, dialedPconn{PacketConn: pconnB, dst: consumer.LocalAddr()}, "FR", setsB)
 	if err != nil {
 		t.Fatalf("createOrMigrate path B: %v", err)
 	}
@@ -99,4 +101,11 @@ func TestCreateOrMigrate_KeepsSessionAcrossMigration(t *testing.T) {
 	if sessionA != sessionB {
 		t.Error("migration returned a different session")
 	}
+
+	// createOrMigrate attaches under the record lock, so the WebSocket
+	// that migrated last is the one identify updates.
+	_, info := fixtureClientInfo(t)
+	sessionB.identify(info)
+	assertSets(t, setsB, proxyIOSetsFor("FR", &info))
+	assertSets(t, setsA, proxyIOSetsFor("DE", nil))
 }

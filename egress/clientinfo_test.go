@@ -99,3 +99,11 @@ func TestParseClientInfo_CountryCodeShape(t *testing.T) {
 		}
 	}
 }
+
+// client.device_id is what the per-device rollup counts. Info without one
+// would lock the session (first identify wins) to device_id="".
+func TestParseClientInfo_NoDeviceIDIsUnidentified(t *testing.T) {
+	if got, ok := parseClientInfo("", `{"IsPro":true}`); ok {
+		t.Errorf("parseClientInfo = %+v, true; want false", got)
+	}
+}

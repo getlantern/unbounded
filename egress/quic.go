@@ -105,8 +105,12 @@ func (manager *connectionManager) deleteConnection(csid string, conn *quic.Conn,
 // the connection-migration paths without a real WebSocket handshake.
 //
 // It also returns the consumer session, the same one for every WebSocket
-// the connection migrates across.
-func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketConn) (*quic.Conn, *quic.Transport, *consumerSession, error) {
+// the connection migrates across, attached to sets (pconn's proxy.io
+// sets, relayed by a volunteer in donorCC) before the record unlocks.
+// Attaching under the lock keeps two quick migrations from attaching
+// out of order and leaving identify updating a WebSocket already gone.
+// sets may be nil (tests).
+func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketConn, donorCC string, sets *atomic.Pointer[proxyIOSets]) (*quic.Conn, *quic.Transport, *consumerSession, error) {
 	record := manager.lockRecord(csid)
 	defer record.mx.Unlock()
 	transport := &quic.Transport{Conn: pconn}
@@ -134,6 +138,7 @@ func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketC
 		record.connection = newConn
 		record.transport = transport
 		record.session = &consumerSession{}
+		record.session.attach(donorCC, sets)
 		return newConn, transport, record.session, nil
 	}
 	// Atomic migration path
@@ -184,5 +189,6 @@ func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketC
 	}
 
 	record.lastPath = path
+	record.session.attach(donorCC, sets)
 	return record.connection, transport, record.session, nil
 }

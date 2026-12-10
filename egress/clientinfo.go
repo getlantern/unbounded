@@ -21,9 +21,9 @@ type clientInfo struct {
 
 // parseClientInfo decodes the SOCKS5 username and password a consumer
 // sent. The password carries the JSON; the username is the device ID,
-// kept when the password doesn't parse. false means nothing usable was
-// sent. Nothing here is verified: like every other proxy, the egress
-// takes the client's word.
+// kept when the password doesn't parse. false means no device ID was
+// sent, which is what the per-device rollup counts. Nothing here is
+// verified: like every other proxy, the egress takes the client's word.
 func parseClientInfo(user, pass string) (clientInfo, bool) {
 	var info clientInfo
 	if err := json.Unmarshal([]byte(pass), &info); err != nil {
@@ -38,7 +38,7 @@ func parseClientInfo(user, pass string) (clientInfo, bool) {
 		*s = strings.ToValidUTF8(*s, "")
 	}
 	info.CountryCode = countryCode(info.CountryCode)
-	return info, info != clientInfo{}
+	return info, info.DeviceID != ""
 }
 
 // countryCode returns cc uppercased if it has the shape of an ISO 3166-1

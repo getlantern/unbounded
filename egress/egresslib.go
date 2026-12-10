@@ -330,14 +330,13 @@ func (l proxyListener) handleWebsocket(w http.ResponseWriter, r *http.Request) {
 	defer wspconn.Close()
 	slog.Debug("Accepted a new WebSocket connection!", "csid", csidPrefix(consumerSessionID), "donor_country", donorCC, "total", atomic.AddUint64(&nClients, 1))
 
-	conn, donor, session, err := l.connectionManager.createOrMigrate(consumerSessionID, &wspconn)
+	conn, donor, session, err := l.connectionManager.createOrMigrate(consumerSessionID, &wspconn, donorCC, wspconn.ioSets)
 	if err != nil {
 		teardown = teardownMigrateFailed
 		span.RecordError(err)
 		slog.Debug("createOrMigrate error, closing!", "error", err)
 		return
 	}
-	session.attach(donorCC, wspconn.ioSets)
 	l.activations.record(r.Context(), activationID, donorCC)
 
 	// Here we enter the steady state for the WebSocket tunnel and continue until there's some reason

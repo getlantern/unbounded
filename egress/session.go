@@ -20,8 +20,11 @@ type consumerSession struct {
 
 // attach points the session at the WebSocket now carrying it, and builds
 // that WebSocket's sets from its volunteer's country and whatever the
-// client has already said.
+// client has already said. nil sets (tests) leave the session as it is.
 func (s *consumerSession) attach(donorCC string, sets *atomic.Pointer[proxyIOSets]) {
+	if sets == nil {
+		return
+	}
 	s.mx.Lock()
 	defer s.mx.Unlock()
 	s.donorCC = donorCC

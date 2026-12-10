@@ -262,7 +262,7 @@ func dialConsumer(t *testing.T, egressTLS *tls.Config, consumer net.Addr, accept
 	}
 	t.Cleanup(func() { _ = pc.Close() })
 
-	conn, _, _, err := cm.createOrMigrate("csid-"+t.Name(), dialedPconn{PacketConn: pc, dst: consumer})
+	conn, _, _, err := cm.createOrMigrate("csid-"+t.Name(), dialedPconn{PacketConn: pc, dst: consumer}, "", nil)
 	if err != nil {
 		return false, err
 	}
