@@ -369,13 +369,16 @@ func (l proxyListener) handleWebsocket(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt64(&sessionStreams, 1)
 			slog.Debug("Accepted a new QUIC stream!", "total", atomic.AddUint64(&nQUICStreams, 1))
 
-			l.connections <- common.QUICStreamNetConn{
-				Stream: stream,
-				OnClose: func() {
-					defer slog.Debug("Closed a QUIC stream!", "total", atomic.AddUint64(&nQUICStreams, ^uint64(0)))
+			l.connections <- sessionStreamConn{
+				QUICStreamNetConn: common.QUICStreamNetConn{
+					Stream: stream,
+					OnClose: func() {
+						defer slog.Debug("Closed a QUIC stream!", "total", atomic.AddUint64(&nQUICStreams, ^uint64(0)))
+					},
+					AddrLocal:  l.addr,
+					AddrRemote: tcpAddr,
 				},
-				AddrLocal:  l.addr,
-				AddrRemote: tcpAddr,
+				session: session,
 			}
 		}
 	}()
