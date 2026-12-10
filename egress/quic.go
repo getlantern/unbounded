@@ -19,6 +19,9 @@ type connectionRecord struct {
 	connection *quic.Conn
 	transport  *quic.Transport
 	lastPath   *quic.Path
+	// session is created with the connection and kept across migration,
+	// so what the consumer told us survives a change of volunteer.
+	session *consumerSession
 }
 
 // migrationWindow: when migrating from WebSocket A to B, how long should we wait after WebSocket
@@ -100,7 +103,10 @@ func (manager *connectionManager) deleteConnection(csid string, conn *quic.Conn,
 // production this is always *errorlessWebSocketPacketConn (the WS-as-UDP
 // adapter), but tests inject in-memory or loopback-UDP pconns to exercise
 // the connection-migration paths without a real WebSocket handshake.
-func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketConn) (*quic.Conn, *quic.Transport, error) {
+//
+// It also returns the consumer session, the same one for every WebSocket
+// the connection migrates across.
+func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketConn) (*quic.Conn, *quic.Transport, *consumerSession, error) {
 	record := manager.lockRecord(csid)
 	defer record.mx.Unlock()
 	transport := &quic.Transport{Conn: pconn}
@@ -120,14 +126,15 @@ func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketC
 			manager.mx.Lock()
 			delete(manager.connections, csid)
 			manager.mx.Unlock()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		slog.Debug("Dialed a new QUIC connection!", "local_addr", pconn.LocalAddr(), "total", atomic.AddUint64(&nQUICConnections, uint64(1)))
 		atomic.AddUint64(&nQUICConnectionsDialed, 1)
 		go watchHandshake(newConn)
 		record.connection = newConn
 		record.transport = transport
-		return newConn, transport, nil
+		record.session = &consumerSession{}
+		return newConn, transport, record.session, nil
 	}
 	// Atomic migration path
 	recordMigration(migrationAttempt)
@@ -137,7 +144,7 @@ func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketC
 	path, err := record.connection.AddPath(transport)
 	if err != nil {
 		recordMigration(migrationAddPathError)
-		return nil, nil, fmt.Errorf("AddPath error: %w", err)
+		return nil, nil, nil, fmt.Errorf("AddPath error: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), manager.probeTimeout)
@@ -148,7 +155,7 @@ func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketC
 			slog.Debug("Error closing failed migration path", "local_addr", pconn.LocalAddr(), "error", closeErr)
 		}
 		recordMigration(migrationProbeError)
-		return nil, nil, fmt.Errorf("path probe error: %w", err)
+		return nil, nil, nil, fmt.Errorf("path probe error: %w", err)
 	}
 
 	err = path.Switch()
@@ -157,7 +164,7 @@ func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketC
 			slog.Debug("Error closing failed migration path", "local_addr", pconn.LocalAddr(), "error", closeErr)
 		}
 		recordMigration(migrationSwitchError)
-		return nil, nil, fmt.Errorf("path switch error: %w", err)
+		return nil, nil, nil, fmt.Errorf("path switch error: %w", err)
 	}
 
 	t2 := time.Now()
@@ -177,5 +184,5 @@ func (manager *connectionManager) createOrMigrate(csid string, pconn net.PacketC
 	}
 
 	record.lastPath = path
-	return record.connection, transport, nil
+	return record.connection, transport, record.session, nil
 }

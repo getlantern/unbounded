@@ -100,7 +100,7 @@ func TestQUICDropsAControlFrame(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pconn.Close() })
 
-	conn, _, err := cm.createOrMigrate("test-csid-control", dialedPconn{PacketConn: pconn, dst: consumer.LocalAddr()})
+	conn, _, _, err := cm.createOrMigrate("test-csid-control", dialedPconn{PacketConn: pconn, dst: consumer.LocalAddr()})
 	require.NoError(t, err)
 	stream, err := openWritableStream(t, conn)
 	require.NoError(t, err)

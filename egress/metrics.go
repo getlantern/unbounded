@@ -409,7 +409,7 @@ func observeMetrics(ctx context.Context, o metric.Observer) error {
 	})
 
 	eachCountryStats(func(cc string, clients, ingressBytes int64) {
-		attrs := metric.WithAttributes(attribute.String(attrDonorCountry, cc))
+		attrs := metric.WithAttributes(semconv.BroflakeDonorCountryKey.String(cc))
 		o.ObserveInt64(nClientsCounter, clients, attrs)
 		o.ObserveInt64(nIngressBytesCounter, ingressBytes, attrs)
 	})
