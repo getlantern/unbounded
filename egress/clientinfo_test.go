@@ -92,6 +92,8 @@ func TestParseClientInfo_CountryCodeShape(t *testing.T) {
 		"Iran":     "",
 		"ÍR":       "",
 		"<script>": "",
+		"\u0131":   "",
+		"\u017f":   "",
 	} {
 		got, _ := parseClientInfo("dev-1", `{"CountryCode":"`+in+`"}`)
 		if got.CountryCode != want {

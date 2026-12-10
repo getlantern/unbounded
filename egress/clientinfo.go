@@ -49,11 +49,17 @@ func countryCode(cc string) string {
 	if len(cc) != 2 {
 		return ""
 	}
-	cc = strings.ToUpper(cc)
-	for i := 0; i < len(cc); i++ {
-		if cc[i] < 'A' || cc[i] > 'Z' {
+	// Checked byte by byte before any case mapping: strings.ToUpper maps
+	// some two-byte runes (ı, ſ) to a single ASCII letter.
+	b := []byte(cc)
+	for i, c := range b {
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if c < 'A' || c > 'Z' {
 			return ""
 		}
+		b[i] = c
 	}
-	return cc
+	return string(b)
 }
