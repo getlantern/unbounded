@@ -98,9 +98,11 @@ For the user's country, Freddie (which already geolocates consumers server-side 
 
 - Bump unbounded.
 - The unbounded outbound (`protocol/unbounded/outbound.go`, where it calls `CreateSOCKS5Dialer`) supplies the credential getter: device ID as username, `json.Marshal(ClientInfo)` as password.
-- The `ClientInfo` source is the same `GetClientInfoFn` radiance already gives `clientcontext.NewInjector`, not a new option, so there's one source of truth. How it reaches the outbound (e.g. via the sing-box context, or the injector exposing it) is left to the builder.
+- The `ClientInfo` source is the same `GetClientInfoFn` radiance already gives `clientcontext.NewInjector`, not a new option, so there's one source of truth.
+- `Injector.Install` builds the credentials (device ID and `ClientInfo` JSON) and registers them in the sing-box context's service registry as `adapter.UnboundedCredentialsFn func() (user, pass string)`, a type in lantern-box's `adapter` package. The unbounded outbound reads that type and passes it to `CreateSOCKS5DialerWithCredentials`.
+- `protocol/unbounded` must not import `tracker/clientcontext`: `clientcontext`'s tests import the root `lantern-box` package, which imports `protocol`, so that import is a cycle.
 - The direct-exit path must never carry `ClientInfo`: the volunteer terminates that tunnel.
-- Add the shared fixture test on the marshal side.
+- Add the shared fixture test on the marshal side, in `tracker/clientcontext`.
 
 ### radiance
 
@@ -132,5 +134,4 @@ semconv first (unbounded needs the key). After that, any order: egress ships thr
 ## Left to the builder
 
 - Exact Go types and names for the stream wrapper, session state and credential getter.
-- How the `ClientInfo` getter reaches the unbounded outbound in lantern-box.
 - How the session's current WebSocket learns its sets changed (swap on the conn at identification vs. read through the session per packet), within the "no per-packet `attribute.NewSet`" constraint in `proxyio.go`.

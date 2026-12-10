@@ -4,7 +4,7 @@
 
 **Goal:** The Browsers Unbounded egress reports the censored client's `ClientInfo` (device ID, platform, pro, version, country) on `proxy.io`, with the volunteer's country on `broflake.donor_country`.
 
-**Architecture:** The client sends `ClientInfo` as SOCKS5 username/password credentials inside its QUIC+TLS tunnel to the egress. The egress authenticates every stream (no-auth or user/pass), binds the first client info to the consumer session, and rebuilds that session's `proxy.io` attribute sets. lantern-box hands its existing `GetClientInfoFn` to the unbounded outbound through the box context.
+**Architecture:** The client sends `ClientInfo` as SOCKS5 username/password credentials inside its QUIC+TLS tunnel to the egress. The egress authenticates every stream (no-auth or user/pass), binds the first client info to the consumer session, and rebuilds that session's `proxy.io` attribute sets. lantern-box's `Injector.Install` builds the credentials from its existing `GetClientInfoFn` and hands them to the unbounded outbound through the box context as an `adapter.UnboundedCredentialsFn`.
 
 **Tech Stack:** Go, `armon/go-socks5`, quic-go fork, OpenTelemetry metrics, sing-box `service` registry, `getlantern/semconv`.
 
@@ -171,8 +171,9 @@
 ### Task 5: lantern-box sends ClientInfo
 
 **Files:**
+- Create: `adapter/unbounded_credentials.go`
+- Create: `tracker/clientcontext/unbounded.go`, `tracker/clientcontext/unbounded_test.go`, `tracker/clientcontext/testdata/clientinfo.json` (copy of the Task 3 fixture)
 - Modify: `tracker/clientcontext/injector.go`, `tracker/clientcontext/injector_test.go`
-- Create: `protocol/unbounded/clientinfo.go`, `protocol/unbounded/clientinfo_test.go`, `protocol/unbounded/testdata/clientinfo.json` (copy of the Task 3 fixture)
 - Modify: `protocol/unbounded/outbound.go` (where `CreateSOCKS5Dialer` is called)
 - Modify: `go.mod`, `go.sum` (pin unbounded at the latest pushed `jay/bu-client-info` SHA)
 
@@ -181,20 +182,23 @@
 **Interfaces:**
 - Consumes: `UBClientcore.SOCKS5Credentials`, `UBClientcore.CreateSOCKS5DialerWithCredentials` (Task 2)
 - Produces:
-  - `Injector.Install` also runs `service.MustRegister[GetClientInfoFn](ctx, i.getInfo)`
-  - `func socksCredentials(getInfo clientcontext.GetClientInfoFn) UBClientcore.SOCKS5Credentials`
+  - `type adapter.UnboundedCredentialsFn func() (user, pass string)`
+  - `func unboundedCredentials(getInfo GetClientInfoFn) lAdapter.UnboundedCredentialsFn` in `tracker/clientcontext`
+  - `Injector.Install` also runs `service.MustRegister[lAdapter.UnboundedCredentialsFn](ctx, unboundedCredentials(i.getInfo))`
+
+`protocol/unbounded` must not import `tracker/clientcontext`. `clientcontext`'s internal tests import the root `lantern-box` package (`box.BaseContext`), which imports `protocol`, so that import cycles in tests.
 
 - [ ] **Step 1: Write failing tests.**
-  - `TestInstall_RegistersClientInfoFn`: after `Install(ctx)`, `service.FromContext[GetClientInfoFn](ctx)()` returns what `getInfo` returns.
-  - `TestSOCKSCredentials_MatchesEgressFixture`: build `ClientInfo` from the fixture's values. The user is the DeviceID and the password is byte-equal to `testdata/clientinfo.json` with its trailing newline trimmed.
-  - `TestSOCKSCredentials_NilGetter`: returns nil.
-  - `TestSOCKSCredentials_ZeroInfo`: a getter returning `ClientInfo{}` gives `("","")`.
-- [ ] **Step 2:** Run `go test ./tracker/clientcontext ./protocol/unbounded -run 'RegistersClientInfoFn|SOCKSCredentials'`. Expected: FAIL.
+  - `TestInstall_RegistersUnboundedCredentials`: after `Install(ctx)`, `service.FromContext[lAdapter.UnboundedCredentialsFn](ctx)()` returns the DeviceID and the JSON of what `getInfo` returns.
+  - `TestUnboundedCredentials_MatchesEgressFixture`: build `ClientInfo` from the fixture's values. The user is the DeviceID and the password is byte-equal to `testdata/clientinfo.json` with its trailing newline trimmed.
+  - `TestUnboundedCredentials_NilGetter`: returns nil.
+  - `TestUnboundedCredentials_ZeroInfo`: a getter returning `ClientInfo{}` gives `("","")`.
+- [ ] **Step 2:** Run `go test ./tracker/clientcontext -run 'Install|UnboundedCredentials'`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
-  - `NewOutbound` reads `service.FromContext[clientcontext.GetClientInfoFn](ctx)`, which is nil when no injector is installed.
-  - It passes `socksCredentials(getInfo)` to `CreateSOCKS5DialerWithCredentials`.
+  - `NewOutbound` reads `service.FromContext[lbAdapter.UnboundedCredentialsFn](ctx)`, which is nil when no injector is installed.
+  - It converts it to `UBClientcore.SOCKS5Credentials` and passes it to `CreateSOCKS5DialerWithCredentials`.
   - Leave `dialExit`/`listenExit` untouched.
-- [ ] **Step 4:** Run `go build -o $TMPDIR/lb ./... && go test ./...`. Expected: PASS and no import cycle. If `protocol/unbounded` → `tracker/clientcontext` cycles, stop and report rather than restructure.
+- [ ] **Step 4:** Run `go build -o $TMPDIR/lb/ ./... && go test ./...`. Expected: PASS, and `go list -deps ./protocol/unbounded` does not list `tracker/clientcontext`.
 - [ ] **Step 5:** If `test/e2e/unbounded-rig` runs locally per its README, run it. Expected: traffic flows. Report if it can't run in the sandbox.
 - [ ] **Step 6:** Commit, push, open the draft PR (`/write-tech` body), watch CI green. Report the pushed SHA — Task 6 pins it.
 
