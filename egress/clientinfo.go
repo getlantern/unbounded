@@ -37,5 +37,23 @@ func parseClientInfo(user, pass string) (clientInfo, bool) {
 	for _, s := range []*string{&info.DeviceID, &info.Platform, &info.CountryCode, &info.Version} {
 		*s = strings.ToValidUTF8(*s, "")
 	}
+	info.CountryCode = countryCode(info.CountryCode)
 	return info, info != clientInfo{}
+}
+
+// countryCode returns cc uppercased if it has the shape of an ISO 3166-1
+// alpha-2 code, and "" otherwise. It lands on geo.country.iso_code, which
+// fleet-wide by-country views group on, so junk is dropped rather than
+// becoming a country.
+func countryCode(cc string) string {
+	if len(cc) != 2 {
+		return ""
+	}
+	cc = strings.ToUpper(cc)
+	for i := 0; i < len(cc); i++ {
+		if cc[i] < 'A' || cc[i] > 'Z' {
+			return ""
+		}
+	}
+	return cc
 }

@@ -171,3 +171,70 @@ type fakeAddrConn struct{ net.Conn }
 func (fakeAddrConn) LocalAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
 }
+
+// carrierConn is a pipe end that carries a session, as sessionStreamConn
+// does for a real QUIC stream.
+type carrierConn struct {
+	net.Conn
+	session *consumerSession
+}
+
+func (c carrierConn) consumerSession() *consumerSession { return c.session }
+
+// go-socks5 must hand the accepted conn itself to the authenticator, or
+// no session is ever identified and every other test here stays green.
+// Junk credentials must still leave a working stream.
+func TestSOCKS5Server_CredentialsReachSession(t *testing.T) {
+	raw, info := fixtureClientInfo(t)
+	junk := string(bytes.Repeat([]byte{0xff}, 255))
+	for _, tc := range []struct {
+		name       string
+		user, pass string
+		want       *clientInfo
+	}{
+		{"fixture", info.DeviceID, raw, &info},
+		// Invalid UTF-8 is stripped to nothing, so the session stays
+		// unidentified, but the stream is still served.
+		{"junk", junk, junk, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, err := socks5.New(&socks5.Config{
+				AuthMethods: SOCKS5AuthMethods(),
+				Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					c, _ := net.Pipe()
+					return fakeAddrConn{c}, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("socks5.New: %v", err)
+			}
+			client, srv := net.Pipe()
+			t.Cleanup(func() { _ = client.Close() })
+			session := &consumerSession{}
+			go func() { _ = server.ServeConn(carrierConn{srv, session}) }()
+			_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+
+			req := append([]byte{5, 2, 2, 0}, subnegotiation(tc.user, tc.pass)...)
+			req = append(req, 5, 1, 0, 1, 127, 0, 0, 1, 0, 80)
+			if _, err := client.Write(req); err != nil {
+				t.Fatalf("writing request: %v", err)
+			}
+			resp := make([]byte, 2+2+10)
+			if _, err := io.ReadFull(client, resp); err != nil {
+				t.Fatalf("reading replies: %v", err)
+			}
+			if resp[4] != 5 || resp[5] != 0 {
+				t.Errorf("CONNECT reply = %v, want success", resp[4:])
+			}
+			got := session.client()
+			switch {
+			case tc.want == nil && got != nil:
+				t.Errorf("session client = %+v, want unidentified", got)
+			case tc.want != nil && got == nil:
+				t.Error("session not identified")
+			case tc.want != nil && *got != *tc.want:
+				t.Errorf("session client = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

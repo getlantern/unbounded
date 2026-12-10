@@ -78,3 +78,24 @@ func TestParseClientInfo_InvalidUTF8IsDropped(t *testing.T) {
 		t.Errorf("DeviceID = %q, want \"dev-1\"", got.DeviceID)
 	}
 }
+
+// The client's country goes on geo.country.iso_code, which fleet-wide
+// by-country views group on. Anything that isn't an ISO 3166-1 alpha-2
+// shape is dropped rather than becoming a new country.
+func TestParseClientInfo_CountryCodeShape(t *testing.T) {
+	for in, want := range map[string]string{
+		"IR":       "IR",
+		"ir":       "IR",
+		"IRN":      "",
+		"I":        "",
+		"I1":       "",
+		"Iran":     "",
+		"ÍR":       "",
+		"<script>": "",
+	} {
+		got, _ := parseClientInfo("dev-1", `{"CountryCode":"`+in+`"}`)
+		if got.CountryCode != want {
+			t.Errorf("CountryCode %q parsed as %q, want %q", in, got.CountryCode, want)
+		}
+	}
+}
