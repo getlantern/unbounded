@@ -48,8 +48,10 @@ type errorlessWebSocketPacketConn struct {
 	// ioSets holds this connection's pre-built proxy.io attribute sets.
 	// nil when the conn is constructed outside handleWebsocket (tests),
 	// in which case no proxy.io measurements are recorded — the same
-	// convention as stats and sessionBytes above.
-	ioSets *proxyIOSets
+	// convention as stats and sessionBytes above. A pointer because the
+	// consumer session swaps in identified sets once a stream says who
+	// the client is.
+	ioSets *atomic.Pointer[proxyIOSets]
 	// frameV1 is set once the consumer on the far end of this WebSocket has said, in a control
 	// frame, that it reads FrameV1 packet frames; until then packets go as JSON, which every
 	// consumer reads. nil, as in tests that construct this type directly, means JSON.
@@ -169,8 +171,8 @@ func (q errorlessWebSocketPacketConn) deliver(p, b []byte) (int, net.Addr, error
 	if q.sessionBytes != nil {
 		atomic.AddInt64(q.sessionBytes, int64(len(b)))
 	}
-	if q.ioSets != nil {
-		addProxyIO(int64(len(b)), q.ioSets.rx)
+	if sets := q.proxyIOSets(); sets != nil {
+		addProxyIO(int64(len(b)), sets.rx)
 	}
 	return len(b), q.tcpAddr, nil
 }
@@ -201,8 +203,8 @@ func (q errorlessWebSocketPacketConn) WriteTo(p []byte, addr net.Addr) (n int, e
 	// number reporting wants is bytes actually pushed through a donor,
 	// which is the envelope on the wire, not the payload the caller
 	// handed us.
-	if err == nil && q.ioSets != nil {
-		addProxyIO(int64(len(b)), q.ioSets.tx)
+	if sets := q.proxyIOSets(); err == nil && sets != nil {
+		addProxyIO(int64(len(b)), sets.tx)
 	}
 
 	// Intercept and hide errors from the caller
@@ -210,6 +212,15 @@ func (q errorlessWebSocketPacketConn) WriteTo(p []byte, addr net.Addr) (n int, e
 	err = nil
 
 	return len(p), err
+}
+
+// proxyIOSets returns the sets to record this connection's bytes
+// against, or nil to record nothing.
+func (q errorlessWebSocketPacketConn) proxyIOSets() *proxyIOSets {
+	if q.ioSets == nil {
+		return nil
+	}
+	return q.ioSets.Load()
 }
 
 func (q errorlessWebSocketPacketConn) Close() error {

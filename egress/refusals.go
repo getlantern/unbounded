@@ -173,8 +173,9 @@ func classifySubprotocolRefusal(raw, parsed []string) (reason refusalReason, msg
 // as X-Forwarded-For — but seeing it and writing it into a log are different
 // things: a log is retained, copied and queried, and these are the addresses of
 // people running circumvention software. The country is what the diagnostics
-// actually need, and it is already what the metrics carry (attrDonorCountry),
-// so the log and the counters now describe a peer the same way.
+// actually need, and it is already what the metrics carry
+// (semconv.BroflakeDonorCountryKey), so the log and the counters now describe
+// a peer the same way.
 //
 // User-Agent is the field that discriminates the hypotheses these lines exist to
 // separate: one repeated UA points at a misdirected health check or monitor,

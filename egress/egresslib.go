@@ -22,6 +22,7 @@ import (
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"github.com/getlantern/broflake/common"
+	"github.com/getlantern/semconv"
 )
 
 // TODO: rate limiters and fancy settings and such:
@@ -61,7 +62,6 @@ const (
 	spanWebSocketSession = "egress.websocket_session"
 
 	attrConsumerSessionID = "broflake.consumer_session_id"
-	attrDonorCountry      = "broflake.donor_country"
 	attrConsumerCountry   = "broflake.consumer_country"
 	attrIngressBytes      = "broflake.session_ingress_bytes"
 	attrQUICStreams       = "broflake.session_quic_streams"
@@ -303,10 +303,16 @@ func (l proxyListener) handleWebsocket(w http.ResponseWriter, r *http.Request) {
 	// netstate below, where loopback is the right answer.
 	donorCC := donorCountry(donorGeoAddr(r, tcpAddr))
 	stats := statsFor(donorCC)
-	span.SetAttributes(attribute.String(attrDonorCountry, donorCC))
+	span.SetAttributes(semconv.BroflakeDonorCountryKey.String(donorCC))
 
 	atomic.AddInt64(&stats.clients, 1)
 	defer atomic.AddInt64(&stats.clients, -1)
+
+	// Unidentified until createOrMigrate hands back the session, so the
+	// QUIC handshake and migration probe are counted on the volunteer's
+	// country alone rather than dropped.
+	ioSets := &atomic.Pointer[proxyIOSets]{}
+	ioSets.Store(proxyIOSetsFor(donorCC, nil))
 
 	wspconn := errorlessWebSocketPacketConn{
 		w:               c,
@@ -317,14 +323,14 @@ func (l proxyListener) handleWebsocket(w http.ResponseWriter, r *http.Request) {
 		stats:           stats,
 		sessionBytes:    &sessionBytes,
 		keepaliveFailed: &keepaliveFailed,
-		ioSets:          proxyIOSetsFor(donorCC),
+		ioSets:          ioSets,
 		frameV1:         &atomic.Bool{},
 	}
 
 	defer wspconn.Close()
 	slog.Debug("Accepted a new WebSocket connection!", "csid", csidPrefix(consumerSessionID), "donor_country", donorCC, "total", atomic.AddUint64(&nClients, 1))
 
-	conn, donor, err := l.connectionManager.createOrMigrate(consumerSessionID, &wspconn)
+	conn, donor, session, err := l.connectionManager.createOrMigrate(consumerSessionID, &wspconn, donorCC, wspconn.ioSets)
 	if err != nil {
 		teardown = teardownMigrateFailed
 		span.RecordError(err)
@@ -362,13 +368,16 @@ func (l proxyListener) handleWebsocket(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt64(&sessionStreams, 1)
 			slog.Debug("Accepted a new QUIC stream!", "total", atomic.AddUint64(&nQUICStreams, 1))
 
-			l.connections <- common.QUICStreamNetConn{
-				Stream: stream,
-				OnClose: func() {
-					defer slog.Debug("Closed a QUIC stream!", "total", atomic.AddUint64(&nQUICStreams, ^uint64(0)))
+			l.connections <- sessionStreamConn{
+				QUICStreamNetConn: common.QUICStreamNetConn{
+					Stream: stream,
+					OnClose: func() {
+						defer slog.Debug("Closed a QUIC stream!", "total", atomic.AddUint64(&nQUICStreams, ^uint64(0)))
+					},
+					AddrLocal:  l.addr,
+					AddrRemote: tcpAddr,
 				},
-				AddrLocal:  l.addr,
-				AddrRemote: tcpAddr,
+				session: session,
 			}
 		}
 	}()
