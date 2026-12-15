@@ -66,6 +66,12 @@ func (q errorlessWebSocketPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, 
 		// A consumer's control frame says what it reads; it isn't a QUIC packet.
 		c, isControl, err := common.ParseControlFrame(b)
 		if !isControl {
+			// quic-go slices its buffer to the count returned, so a message
+			// longer than p would panic it. No real packet is that long.
+			if len(b) > len(p) {
+				slog.Debug("Dropped a message larger than a QUIC packet", "addr", q.addr, "size", len(b), "max", len(p))
+				continue
+			}
 			return q.deliver(p, b)
 		}
 		if err != nil {
@@ -153,9 +159,9 @@ func (q errorlessWebSocketPacketConn) readMessage() []byte {
 	return b
 }
 
-// deliver copies the QUIC packet b into p and accounts for it.
+// deliver copies the QUIC packet b into p and accounts for it. b must fit in p.
 func (q errorlessWebSocketPacketConn) deliver(p, b []byte) (int, net.Addr, error) {
-	copy(p, b)
+	n := copy(p, b)
 	// Attribute bytes to this connection's donor country and to its session.
 	// Both are nil-checked because migration_test and other callers construct
 	// this type directly without the instrumentation fields.
@@ -172,7 +178,7 @@ func (q errorlessWebSocketPacketConn) deliver(p, b []byte) (int, net.Addr, error
 	if q.ioSets != nil {
 		addProxyIO(int64(len(b)), q.ioSets.rx)
 	}
-	return len(b), q.tcpAddr, nil
+	return n, q.tcpAddr, nil
 }
 
 func (q errorlessWebSocketPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
