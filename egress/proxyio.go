@@ -56,27 +56,48 @@ type proxyIOHandle struct{ c metric.Int64Counter }
 var proxyIOCounter atomic.Pointer[proxyIOHandle]
 
 // proxyIOSets carries one connection's pre-built attribute sets, one per
-// direction. Built once per session: attribute.NewSet sorts and hashes,
-// which is too much work per packet, and every attribute is fixed for
-// the life of the connection.
+// direction. attribute.NewSet sorts and hashes, which is too much work per
+// packet, so sets are built when a WebSocket arrives and again when its
+// session is identified, never on the packet path.
 type proxyIOSets struct {
 	rx attribute.Set
 	tx attribute.Set
 }
 
-// proxyIOSetsFor builds the attribute sets for a session with the given
-// donor country. The four attributes here are the whole contract —
-// spellings are load-bearing (downstream storage and reporting match on
-// them) and anything added multiplies series cardinality, so additions
-// need the same scrutiny the freeze-report attributes got in metrics.go.
-func proxyIOSetsFor(donorCC string) *proxyIOSets {
+// proxyIOSetsFor builds the attribute sets for a session relayed by a
+// volunteer in donorCC, with client nil until the session is identified.
+// The attributes here are the whole contract. Spellings are load-bearing
+// (downstream storage and reporting match on them) and anything added
+// multiplies series cardinality, so additions need the same scrutiny the
+// freeze-report attributes got in metrics.go.
+//
+// Always: proxy.protocol, proxy.track, network.io.direction, and
+// broflake.donor_country (the volunteer's country). Identified sessions
+// add the client attributes every other proxy reports: client.device_id,
+// client.platform, client.is_pro, client.version, and the client's own
+// country on geo.country.iso_code when it sent one. client.device_id
+// makes this one series per session, as every other proxy already is.
+func proxyIOSetsFor(donorCC string, client *clientInfo) *proxyIOSets {
 	set := func(direction string) attribute.Set {
-		return attribute.NewSet(
+		attrs := []attribute.KeyValue{
 			semconv.ProxyProtocolKey.String(proxyProtocol),
 			semconv.ProxyTrackKey.String(proxyTrack),
-			semconv.GeoCountryISOCodeKey.String(donorCC),
+			semconv.BroflakeDonorCountryKey.String(donorCC),
 			semconv.NetworkIODirectionKey.String(direction),
-		)
+		}
+		if client != nil {
+			attrs = append(attrs,
+				semconv.ClientDeviceIDKey.String(client.DeviceID),
+				semconv.ClientPlatformKey.String(client.Platform),
+				semconv.ClientIsProKey.Bool(client.IsPro),
+				semconv.ClientVersionKey.String(client.Version),
+			)
+			if client.CountryCode != "" {
+				attrs = append(attrs,
+					semconv.GeoCountryISOCodeKey.String(client.CountryCode))
+			}
+		}
+		return attribute.NewSet(attrs...)
 	}
 	return &proxyIOSets{rx: set("receive"), tx: set("transmit")}
 }

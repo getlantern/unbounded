@@ -14,7 +14,19 @@ import (
 
 type SOCKS5Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
+// SOCKS5Credentials returns the username and password a dial offers the
+// egress. It is called once per dial. An empty user or pass means none.
+type SOCKS5Credentials func() (user, pass string)
+
 func CreateSOCKS5Dialer(c ReliableStreamLayer) SOCKS5Dialer {
+	return CreateSOCKS5DialerWithCredentials(c, nil)
+}
+
+// CreateSOCKS5DialerWithCredentials is CreateSOCKS5Dialer, but each dial also
+// offers username/password auth when creds yields usable credentials. An
+// egress that doesn't support it picks no-auth instead, and the dial proceeds
+// as without credentials.
+func CreateSOCKS5DialerWithCredentials(c ReliableStreamLayer, creds SOCKS5Credentials) SOCKS5Dialer {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, portString, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -56,11 +68,16 @@ func CreateSOCKS5Dialer(c ReliableStreamLayer) SOCKS5Dialer {
 		// Port as big endian
 		connectReq = append(connectReq, byte(port>>8), byte(port&0xFF))
 
+		var user, pass string
+		if creds != nil {
+			user, pass = creds()
+		}
+
 		conn, err := c.DialContext(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if err := socks5Handshake(ctx, conn, connectReq); err != nil {
+		if err := socks5Handshake(ctx, conn, connectReq, user, pass); err != nil {
 			conn.Close()
 			if isNoPathReset(err) {
 				return nil, ErrNoConnectedPath
@@ -71,14 +88,16 @@ func CreateSOCKS5Dialer(c ReliableStreamLayer) SOCKS5Dialer {
 	}
 }
 
-// socks5Handshake runs the client side of a no-auth SOCKS5 CONNECT on conn.
+// socks5Handshake runs the client side of a SOCKS5 CONNECT on conn.
+// It offers username/password auth ahead of no-auth when user and pass are
+// both set and each fits RFC 1929's 255-byte limit, and otherwise no-auth only.
 //
 // Its reads block until the egress answers, so ctx bounds them: ctx's deadline
 // is applied to conn, and cancelling ctx expires it. Without that a stalled
 // egress holds the dial (and its stream) for as long as the QUIC connection
 // lives. On success the deadline is cleared so the caller gets an unbounded
 // conn.
-func socks5Handshake(ctx context.Context, conn net.Conn, connectReq []byte) (err error) {
+func socks5Handshake(ctx context.Context, conn net.Conn, connectReq []byte, user, pass string) (err error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
 			return err
@@ -106,11 +125,16 @@ func socks5Handshake(ctx context.Context, conn net.Conn, connectReq []byte) (err
 		err = conn.SetDeadline(time.Time{})
 	}()
 
-	// Send greeting
+	// Send greeting. The egress takes the first method in our list that it
+	// supports, so user/pass goes ahead of no-auth.
+	withCreds := user != "" && pass != "" && len(user) <= 255 && len(pass) <= 255
 	greeting := []byte{
 		0x05, // VER
 		0x01, // NMETHODS
 		0x00, // METHODS
+	}
+	if withCreds {
+		greeting = []byte{0x05, 0x02, 0x02, 0x00}
 	}
 	if _, err := conn.Write(greeting); err != nil {
 		return err
@@ -124,7 +148,13 @@ func socks5Handshake(ctx context.Context, conn net.Conn, connectReq []byte) (err
 	if res[0] != 0x05 {
 		return fmt.Errorf("bad SOCKS version: %v", res[0])
 	}
-	if res[1] != 0x00 {
+	switch {
+	case res[1] == 0x00:
+	case res[1] == 0x02 && withCreds:
+		if err := socks5UserPassAuth(conn, user, pass); err != nil {
+			return err
+		}
+	default:
 		return fmt.Errorf("server requires unsupported auth method: %v", res[1])
 	}
 
@@ -166,4 +196,29 @@ func socks5Handshake(ctx context.Context, conn net.Conn, connectReq []byte) (err
 	}
 	_, err = io.ReadFull(conn, make([]byte, addrLen+2))
 	return err
+}
+
+// socks5UserPassAuth runs the client side of RFC 1929 username/password
+// subnegotiation on conn.
+func socks5UserPassAuth(conn net.Conn, user, pass string) error {
+	req := make([]byte, 0, 3+len(user)+len(pass))
+	req = append(req, 0x01, byte(len(user)))
+	req = append(req, user...)
+	req = append(req, byte(len(pass)))
+	req = append(req, pass...)
+	if _, err := conn.Write(req); err != nil {
+		return err
+	}
+
+	res := make([]byte, 2)
+	if _, err := io.ReadFull(conn, res); err != nil {
+		return err
+	}
+	if res[0] != 0x01 {
+		return fmt.Errorf("bad SOCKS auth version: %v", res[0])
+	}
+	if res[1] != 0x00 {
+		return fmt.Errorf("SOCKS auth rejected: %v", res[1])
+	}
+	return nil
 }

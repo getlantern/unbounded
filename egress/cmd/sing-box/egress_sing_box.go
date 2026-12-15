@@ -38,8 +38,9 @@ func main() {
 	defer ll.Close()
 
 	conf := &socks5.Config{
-		Dial:     UoTDialer(),
-		Resolver: &UoTResolver{},
+		AuthMethods: egress.SOCKS5AuthMethods(),
+		Dial:        UoTDialer(),
+		Resolver:    &UoTResolver{},
 	}
 	proxy, err := socks5.New(conf)
 	if err != nil {

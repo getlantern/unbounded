@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,8 +74,20 @@ func proxyIOSum(t *testing.T, reader *sdkmetric.ManualReader, direction string) 
 // to classify this traffic. Getting a spelling wrong doesn't error
 // anywhere — it just files the traffic under NULL forever — so the exact
 // keys and values are pinned here.
-func TestProxyIOSetsFor_AttributeContract(t *testing.T) {
-	sets := proxyIOSetsFor("IR")
+func assertAttrs(t *testing.T, name string, set attribute.Set, want map[attribute.Key]attribute.Value) {
+	t.Helper()
+	for k, v := range want {
+		if got, ok := set.Value(k); !ok || got != v {
+			t.Errorf("%s: %s = %q (present=%v), want %q", name, k, got.Emit(), ok, v.Emit())
+		}
+	}
+	if set.Len() != len(want) {
+		t.Errorf("%s: %d attributes, want exactly %d — an extra attribute is an extra datastore column and a cardinality multiplier: %s", name, set.Len(), len(want), set.Encoded(attribute.DefaultEncoder()))
+	}
+}
+
+func TestProxyIOSetsFor_Unidentified(t *testing.T) {
+	sets := proxyIOSetsFor("DE", nil)
 	for _, tc := range []struct {
 		name      string
 		set       attribute.Set
@@ -83,27 +96,53 @@ func TestProxyIOSetsFor_AttributeContract(t *testing.T) {
 		{"rx", sets.rx, "receive"},
 		{"tx", sets.tx, "transmit"},
 	} {
-		if v, ok := tc.set.Value(semconv.ProxyProtocolKey); !ok || v.AsString() != "unbounded" {
-			t.Errorf("%s: proxy.protocol = %q (present=%v), want \"unbounded\"", tc.name, v.AsString(), ok)
-		}
-		if v, ok := tc.set.Value(semconv.ProxyTrackKey); !ok || v.AsString() != "unbounded" {
-			t.Errorf("%s: proxy.track = %q (present=%v), want \"unbounded\"", tc.name, v.AsString(), ok)
-		}
-		if v, ok := tc.set.Value(semconv.GeoCountryISOCodeKey); !ok || v.AsString() != "IR" {
-			t.Errorf("%s: geo.country.iso_code = %q (present=%v), want \"IR\"", tc.name, v.AsString(), ok)
-		}
-		if v, ok := tc.set.Value(semconv.NetworkIODirectionKey); !ok || v.AsString() != tc.direction {
-			t.Errorf("%s: network.io.direction = %q (present=%v), want %q", tc.name, v.AsString(), ok, tc.direction)
-		}
-		if tc.set.Len() != 4 {
-			t.Errorf("%s: %d attributes, want exactly 4 — an extra attribute is an extra datastore column and a cardinality multiplier", tc.name, tc.set.Len())
-		}
+		assertAttrs(t, tc.name, tc.set, map[attribute.Key]attribute.Value{
+			semconv.ProxyProtocolKey:        attribute.StringValue("unbounded"),
+			semconv.ProxyTrackKey:           attribute.StringValue("unbounded"),
+			semconv.BroflakeDonorCountryKey: attribute.StringValue("DE"),
+			semconv.NetworkIODirectionKey:   attribute.StringValue(tc.direction),
+		})
+	}
+}
+
+func TestProxyIOSetsFor_Identified(t *testing.T) {
+	_, info := fixtureClientInfo(t)
+	sets := proxyIOSetsFor("DE", &info)
+	for _, tc := range []struct {
+		name      string
+		set       attribute.Set
+		direction string
+	}{
+		{"rx", sets.rx, "receive"},
+		{"tx", sets.tx, "transmit"},
+	} {
+		assertAttrs(t, tc.name, tc.set, map[attribute.Key]attribute.Value{
+			semconv.ProxyProtocolKey:        attribute.StringValue("unbounded"),
+			semconv.ProxyTrackKey:           attribute.StringValue("unbounded"),
+			semconv.BroflakeDonorCountryKey: attribute.StringValue("DE"),
+			semconv.NetworkIODirectionKey:   attribute.StringValue(tc.direction),
+			semconv.GeoCountryISOCodeKey:    attribute.StringValue("IR"),
+			semconv.ClientDeviceIDKey:       attribute.StringValue(info.DeviceID),
+			semconv.ClientPlatformKey:       attribute.StringValue("android"),
+			semconv.ClientIsProKey:          attribute.BoolValue(true),
+			semconv.ClientVersionKey:        attribute.StringValue("9.0.12"),
+		})
+	}
+}
+
+func TestProxyIOSetsFor_IdentifiedWithoutCountry(t *testing.T) {
+	sets := proxyIOSetsFor("DE", &clientInfo{DeviceID: "dev-1"})
+	if v, ok := sets.rx.Value(semconv.GeoCountryISOCodeKey); ok {
+		t.Errorf("geo.country.iso_code = %q, want absent", v.AsString())
+	}
+	if v, ok := sets.rx.Value(semconv.ClientDeviceIDKey); !ok || v.AsString() != "dev-1" {
+		t.Errorf("client.device_id = %q (present=%v), want \"dev-1\"", v.AsString(), ok)
 	}
 }
 
 func TestAddProxyIO_RecordsToInstalledCounter(t *testing.T) {
 	reader := installTestProxyIOCounter(t)
-	sets := proxyIOSetsFor("US")
+	sets := proxyIOSetsFor("US", nil)
 
 	addProxyIO(42, sets.rx)
 	addProxyIO(7, sets.tx)
@@ -124,7 +163,7 @@ func TestAddProxyIO_RecordsToInstalledCounter(t *testing.T) {
 func TestAddProxyIO_NoCounterInstalledIsANoOp(t *testing.T) {
 	prev := proxyIOCounter.Swap(nil)
 	t.Cleanup(func() { proxyIOCounter.Store(prev) })
-	addProxyIO(99, proxyIOSetsFor("US").rx) // must not panic
+	addProxyIO(99, proxyIOSetsFor("US", nil).rx) // must not panic
 }
 
 // newWSPair returns the two ends of a live WebSocket, server side first.
@@ -172,7 +211,7 @@ func TestWriteTo_CountsTransmitWireBytes(t *testing.T) {
 	q := errorlessWebSocketPacketConn{
 		w:      serverWS,
 		addr:   common.DebugAddr("proxyio-test-tx"),
-		ioSets: proxyIOSetsFor("US"),
+		ioSets: ioSetsPointer(proxyIOSetsFor("US", nil)),
 	}
 
 	payload := []byte("response bytes headed back through a donor")
@@ -205,7 +244,7 @@ func TestReadFrom_CountsReceiveWireBytes(t *testing.T) {
 		keepalive: time.Minute, // far beyond the test's lifetime
 		tcpAddr:   &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		readError: make(chan error, 1),
-		ioSets:    proxyIOSetsFor("US"),
+		ioSets:    ioSetsPointer(proxyIOSetsFor("US", nil)),
 	}
 
 	msg := []byte("packet from a donor")
@@ -258,7 +297,7 @@ func TestWriteTo_FailedWriteCountsNothing(t *testing.T) {
 	q := errorlessWebSocketPacketConn{
 		w:      serverWS,
 		addr:   common.DebugAddr("proxyio-test-txfail"),
-		ioSets: proxyIOSetsFor("US"),
+		ioSets: ioSetsPointer(proxyIOSetsFor("US", nil)),
 	}
 
 	// Kill the transport out from under the write. WriteTo still returns
@@ -272,5 +311,61 @@ func TestWriteTo_FailedWriteCountsNothing(t *testing.T) {
 
 	if got := proxyIOSum(t, reader, "transmit"); got != 0 {
 		t.Errorf("transmit sum = %d after a failed write, want 0", got)
+	}
+}
+
+// ioSetsPointer wraps sets the way handleWebsocket does for a fresh conn.
+func ioSetsPointer(sets *proxyIOSets) *atomic.Pointer[proxyIOSets] {
+	p := &atomic.Pointer[proxyIOSets]{}
+	p.Store(sets)
+	return p
+}
+
+// The QUIC handshake and the first stream's greeting cross the WebSocket
+// before any stream has identified the session. Those bytes are still
+// counted, on the unidentified set, rather than dropped.
+func TestErrorlessConn_CountsBeforeIdentification(t *testing.T) {
+	reader := installTestProxyIOCounter(t)
+	serverWS, clientWS := newWSPair(t)
+
+	q := errorlessWebSocketPacketConn{
+		w:         serverWS,
+		addr:      common.DebugAddr("proxyio-test-unidentified"),
+		keepalive: time.Minute,
+		tcpAddr:   &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+		readError: make(chan error, 1),
+		ioSets:    ioSetsPointer(proxyIOSetsFor("DE", nil)),
+	}
+
+	msg := []byte("quic initial")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := clientWS.Write(ctx, websocket.MessageBinary, msg); err != nil {
+		t.Fatalf("client write: %v", err)
+	}
+	if _, _, err := q.ReadFrom(make([]byte, 1500)); err != nil {
+		t.Fatalf("ReadFrom: %v", err)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collecting metrics: %v", err)
+	}
+	var got int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if m.Name != "proxy.io" || !ok {
+				continue
+			}
+			for _, dp := range sum.DataPoints {
+				if v, ok := dp.Attributes.Value(semconv.BroflakeDonorCountryKey); ok && v.AsString() == "DE" {
+					got += dp.Value
+				}
+			}
+		}
+	}
+	if got != int64(len(msg)) {
+		t.Errorf("proxy.io with broflake.donor_country=DE = %d, want %d", got, len(msg))
 	}
 }
