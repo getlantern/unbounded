@@ -1,4 +1,4 @@
 package common
 
 // Must be a valid semver
-const Version = "v2.3.28"
+const Version = "v2.3.29"
