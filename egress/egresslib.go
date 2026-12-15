@@ -348,6 +348,7 @@ func (l proxyListener) handleWebsocket(w http.ResponseWriter, r *http.Request) {
 	// a duration of time equal to migrationWindow, and the total number of WebSocket connections
 	// logged by the server will eventually converge to the correct value when the server has quiesced.
 	wsContext, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
 	QUICLayerError := make(chan struct{}, 1)
 
 	go func() {
